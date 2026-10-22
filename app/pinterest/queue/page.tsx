@@ -22,7 +22,7 @@ type PageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 };
 
-const statuses: PinQueueStatus[] = ["pending", "processing", "published", "failed", "cancelled"];
+const statuses: PinQueueStatus[] = ["pending", "processing", "published", "failed", "cancelled", "needs_review"];
 
 function getParam(params: Record<string, string | string[] | undefined>, key: string) {
   const value = params[key];
@@ -48,7 +48,7 @@ function buildActionMessage(params: Record<string, string | string[] | undefined
     return null;
   }
 
-  return `Pinterest publish run finished. Selected ${getParam(params, "selected") ?? 0}, published ${getParam(params, "published") ?? 0}, failed ${getParam(params, "failed") ?? 0}, retried ${getParam(params, "retried") ?? 0}, dry run ${getParam(params, "dryRun") ?? "false"}.`;
+  return `Pinterest publish run finished. Selected ${getParam(params, "selected") ?? 0}, published ${getParam(params, "published") ?? 0}, failed ${getParam(params, "failed") ?? 0}, retried ${getParam(params, "retried") ?? 0}, needs review ${getParam(params, "needsReview") ?? 0}, dry run ${getParam(params, "dryRun") ?? "false"}.`;
 }
 
 function CancelIcon() {
@@ -218,11 +218,9 @@ export default async function QueuePage({ searchParams }: PageProps) {
                         </SubmitButton>
                       </form>
                     ) : null}
-                    <ConfirmDeleteButton
-                      id={item.id}
-                      title={item.title}
-                      action={deleteQueueItemAction}
-                    />
+                    {item.status !== "processing" && item.status !== "needs_review" ? (
+                      <ConfirmDeleteButton id={item.id} title={item.title} action={deleteQueueItemAction} />
+                    ) : null}
                   </div>
                 </td>
               </tr>

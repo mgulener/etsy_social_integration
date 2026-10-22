@@ -35,7 +35,7 @@ function base64UrlDecode(input: string) {
 }
 
 export function getSessionSecret() {
-  return process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || getRequiredEnv("CRON_SECRET");
+  return getRequiredEnv("SESSION_SECRET");
 }
 
 async function sign(payload: string) {
@@ -95,15 +95,17 @@ export async function getCurrentSession(): Promise<AuthSession | null> {
     return null;
   }
 
-  const [payload, signature] = token.split(".");
+  const [payload, signature, extra] = token.split(".");
 
-  if (!payload || !signature) {
+  if (!payload || !signature || extra !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(signature)) {
     return null;
   }
 
-  const expectedSignature = await sign(payload);
-
-  if (signature !== expectedSignature) {
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(getSessionSecret()),
+    { name: "HMAC", hash: "SHA-256" }, false, ["verify"]
+  );
+  if (!await crypto.subtle.verify("HMAC", key, Buffer.from(signature, "base64url"), new TextEncoder().encode(payload))) {
     return null;
   }
 

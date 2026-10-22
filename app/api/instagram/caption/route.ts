@@ -1,19 +1,16 @@
 import { NextResponse } from "next/server";
-import { requireAdminSession } from "@/lib/auth/session";
+import { requireAdminRequest } from "@/lib/auth/session";
 import { getCurrentUserSettings } from "@/lib/repositories/userSettingsRepository";
 import { generateInstagramCaptionWithAI } from "@/lib/instagram/aiCaption";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 
-function toErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Unknown caption error";
-}
-
 export async function POST(request: Request) {
-  await requireAdminSession();
+  const unauthorized = await requireAdminRequest();
+  if (unauthorized) return unauthorized;
 
   try {
     const body = await request.json().catch(() => ({}));
-    const id = typeof body.id === "string" ? body.id : "";
+    const id = typeof body?.id === "string" ? body.id : "";
 
     if (!id) {
       return NextResponse.json({ error: "Missing queue item." }, { status: 400 });
@@ -50,7 +47,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({ caption });
-  } catch (error) {
-    return NextResponse.json({ error: toErrorMessage(error) }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "AI caption could not be generated. Check your AI settings or try again; your draft is unchanged." }, { status: 502 });
   }
 }

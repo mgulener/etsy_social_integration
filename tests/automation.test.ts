@@ -225,6 +225,10 @@ function makeInstagramQueueItem(
 }
 
 class MemoryPublisherQueueRepository implements PublisherQueueRepository {
+  async markNeedsReview(id: string, error: string, attemptCount: number) {
+    const item = this.items.find(item => item.id === id);
+    if (item) { item.status = "needs_review"; item.last_error = error; item.attempt_count = attemptCount; }
+  }
   items: PinQueueRow[];
 
   constructor(items: PinQueueRow[]) {
@@ -1164,7 +1168,7 @@ test("Pinterest API failure does not create a pinterest post", async () => {
     postsRepository,
     pinterest: {
       createPin: async () => {
-        throw new Error("Pinterest unavailable");
+        throw new Error("Pinterest API request failed: 429 rate limited");
       }
     },
     maxPinsPerRun: 10,
@@ -1893,4 +1897,66 @@ test("DB failure after successful Instagram publish requires review instead of r
   assert.equal(queueRepository.items[0].status, "needs_review");
   await publishInstagramPostsWithDependencies(deps);
   assert.equal(publishCalls, 1);
+});
+
+
+test("Pinterest database failure after remote publication cannot publish the item again", async () => {
+  const queueRepository = new MemoryPublisherQueueRepository([makeQueueItem({ id: "lost-receipt", etsy_listing_id: 7001 })]);
+  const postsRepository = new MemoryPostsRepository();
+  postsRepository.createPost = async () => { throw new Error("Receipt database unavailable"); };
+  let calls = 0;
+  const deps = { queueRepository, postsRepository, pinterest: { createPin: async () => {
+    calls++; return { id: "remote-7001" };
+  } }, maxPinsPerRun: 1, maxRetries: 3, dryRun: false };
+  const first = await publishPinterestPinsWithDependencies(deps);
+  assert.equal(first.retried, 0);
+  assert.equal(queueRepository.items[0].status, "needs_review");
+  assert.match(queueRepository.items[0].last_error ?? "", /remote-7001/);
+  queueRepository.items[0].scheduled_at = new Date(0).toISOString();
+  await publishPinterestPinsWithDependencies(deps);
+  assert.equal(calls, 1);
+});
+
+
+for (const failure of ["timeout", "http503", "missing-id", "queue-receipt", "review-save"]) {
+  test(`Pinterest ${failure} preserves the publication lock and never resends`, async () => {
+    const queueRepository = new MemoryPublisherQueueRepository([makeQueueItem({ id: failure, etsy_listing_id: 8001 })]);
+    const postsRepository = new MemoryPostsRepository();
+    if (failure === "queue-receipt") queueRepository.markPublished = async () => { throw new Error("Queue DB down"); };
+    if (failure === "review-save") {
+      postsRepository.createPost = async () => { throw new Error("Receipt write down"); };
+      queueRepository.markNeedsReview = async () => { throw new Error("Review write down"); };
+    }
+    let sends = 0;
+    const deps = { queueRepository, postsRepository, pinterest: { createPin: async () => {
+      sends++;
+      if (failure === "timeout") throw new Error("Response lost after publication");
+      if (failure === "http503") throw new Error("Pinterest API request failed: 503 upstream error");
+      return { id: failure === "missing-id" ? "" : "pin-8001" };
+    } }, maxPinsPerRun: 1, maxRetries: 3, dryRun: false };
+    if (failure === "review-save") {
+      await assert.rejects(publishPinterestPinsWithDependencies(deps), /Review write down/);
+      assert.equal(queueRepository.items[0].status, "processing");
+    } else {
+      const result = await publishPinterestPinsWithDependencies(deps);
+      assert.equal(result.needsReview, 1);
+      assert.equal(result.retried, 0);
+      assert.equal(queueRepository.items[0].status, "needs_review");
+    }
+    queueRepository.items[0].scheduled_at = new Date(0).toISOString();
+    await publishPinterestPinsWithDependencies(deps);
+    assert.equal(sends, 1);
+  });
+}
+
+test("Pinterest preflight failures can retry without sending a publish request", async () => {
+  const row = makeQueueItem({ id: "preflight", etsy_listing_id: 8100 });
+  row.image_url = null;
+  const queueRepository = new MemoryPublisherQueueRepository([row]);
+  let sends = 0;
+  const result = await publishPinterestPinsWithDependencies({ queueRepository, postsRepository: new MemoryPostsRepository(),
+    pinterest: { createPin: async () => { sends++; return { id: "unexpected" }; } },
+    maxPinsPerRun: 1, maxRetries: 3, dryRun: false });
+  assert.equal(result.retried, 1);
+  assert.equal(sends, 0);
 });

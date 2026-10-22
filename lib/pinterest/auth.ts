@@ -1,11 +1,13 @@
 import { cookies } from "next/headers";
-import { getCurrentSession, requireAdminSession } from "@/lib/auth/session";
+import { getCurrentSession, getSessionSecret, requireAdminSession } from "@/lib/auth/session";
 import {
   getCurrentUserSettings,
   getSettingsForUser,
   requireSetting,
   savePinterestTokenForUser
 } from "@/lib/repositories/userSettingsRepository";
+
+import { PINTEREST_OAUTH_TTL_SECONDS, signPinterestOAuthState, verifyPinterestOAuthState } from "./oauth";
 
 const PINTEREST_OAUTH_COOKIE = "pinterest_oauth_state";
 const PINTEREST_TOKEN_URL = "https://api.pinterest.com/v5/oauth/token";
@@ -22,11 +24,6 @@ export const PINTEREST_OAUTH_SCOPES = [
   "pins:read",
   "pins:write"
 ];
-
-type PinterestOAuthCookie = {
-  state: string;
-  userId: string;
-};
 
 type PinterestTokenResponse = {
   access_token: string;
@@ -73,13 +70,13 @@ export async function createPinterestAuthorizationUrl(request: Request) {
 
   cookieStore.set(
     PINTEREST_OAUTH_COOKIE,
-    Buffer.from(JSON.stringify({ state, userId: session.userId })).toString("base64url"),
+    signPinterestOAuthState({ state, userId: session.userId, expiresAt: Math.floor(Date.now() / 1000) + PINTEREST_OAUTH_TTL_SECONDS }, getSessionSecret()),
     {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: 10 * 60
+      maxAge: PINTEREST_OAUTH_TTL_SECONDS
     }
   );
 
@@ -90,14 +87,14 @@ export async function createPinterestAuthorizationUrl(request: Request) {
   });
 }
 
-async function readOAuthCookie() {
+async function readOAuthCookie(userId: string, state: string) {
   const value = (await cookies()).get(PINTEREST_OAUTH_COOKIE)?.value;
 
   if (!value) {
     throw new Error("Missing Pinterest OAuth session cookie.");
   }
 
-  return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as PinterestOAuthCookie;
+  return verifyPinterestOAuthState({ cookie: value, secret: getSessionSecret(), userId, state });
 }
 
 async function exchangeToken(input: {
@@ -155,7 +152,9 @@ export async function handlePinterestOAuthCallback(request: Request) {
     throw new Error("Missing Pinterest OAuth code or state.");
   }
 
-  const oauthCookie = await readOAuthCookie();
+  const session = await getCurrentSession();
+  if (!session) throw new Error("Sign in to complete the Pinterest connection.");
+  const oauthCookie = await readOAuthCookie(session.userId, state);
 
   if (state !== oauthCookie.state) {
     throw new Error("Invalid Pinterest OAuth state.");

@@ -129,7 +129,7 @@ export async function publishNowAction() {
   const result = await publishPinterestPins();
   revalidatePath("/");
   redirect(
-    `/pinterest/queue?action=publish&selected=${result.selected}&published=${result.published}&failed=${result.failed}&retried=${result.retried}&dryRun=${result.dryRun}`
+    `/pinterest/queue?action=publish&selected=${result.selected}&published=${result.published}&failed=${result.failed}&retried=${result.retried}&needsReview=${result.needsReview}&dryRun=${result.dryRun}`
   );
 }
 

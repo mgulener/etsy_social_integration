@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { updateInstagramQueueItemAction } from "@/app/actions/admin";
 
 function getStringArray(value: unknown) {
@@ -53,6 +53,15 @@ export function CaptionModalEditor({
   availableMediaUrls: unknown;
 }) {
   const [open, setOpen] = useState(false);
+  const aiRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { aiRequest.current?.abort(); }, []);
+
+  function closeEditor() {
+    aiRequest.current?.abort();
+    aiRequest.current = null;
+    setIsAiPending(false);
+    setOpen(false);
+  }
   const [draftCaption, setDraftCaption] = useState(caption);
   const [isPending, startTransition] = useTransition();
   const [isAiPending, setIsAiPending] = useState(false);
@@ -72,16 +81,21 @@ export function CaptionModalEditor({
   }
 
   async function updateWithAi() {
+    if (aiRequest.current) return;
+    const controller = new AbortController();
+    aiRequest.current = controller;
     setIsAiPending(true);
     setAiError(null);
 
     try {
       const response = await fetch("/api/instagram/caption", {
         method: "POST",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55_000)]),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id })
       });
       const payload = await response.json().catch(() => ({}));
+      if (aiRequest.current !== controller || controller.signal.aborted) return;
 
       if (!response.ok || typeof payload.caption !== "string") {
         throw new Error(typeof payload.error === "string" ? payload.error : "AI caption could not be generated.");
@@ -89,9 +103,14 @@ export function CaptionModalEditor({
 
       setDraftCaption(payload.caption);
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : "AI caption could not be generated.");
+      if (aiRequest.current === controller && !controller.signal.aborted) {
+        setAiError(error instanceof Error ? error.message : "AI caption could not be generated.");
+      }
     } finally {
-      setIsAiPending(false);
+      if (aiRequest.current === controller) {
+        aiRequest.current = null;
+        setIsAiPending(false);
+      }
     }
   }
 
@@ -99,7 +118,7 @@ export function CaptionModalEditor({
     startTransition(async () => {
       selectedUrls.forEach((url) => formData.append("selectedMediaUrls", url));
       await updateInstagramQueueItemAction(formData);
-      setOpen(false);
+      closeEditor();
     });
   }
 
@@ -128,7 +147,7 @@ export function CaptionModalEditor({
                     type="button"
                     className="btn-close"
                     aria-label="Close"
-                    onClick={() => setOpen(false)}
+                    onClick={closeEditor}
                   />
                 </div>
                 <form action={save}>
@@ -197,7 +216,7 @@ export function CaptionModalEditor({
                       {isAiPending ? "Updating..." : "Update With AI"}
                     </button>
                     <div className="d-flex align-items-center gap-2">
-                      <button type="button" className="btn btn-outline-secondary" onClick={() => setOpen(false)}>
+                      <button type="button" className="btn btn-outline-secondary" onClick={closeEditor}>
                         Cancel
                       </button>
                       <button type="submit" className="btn btn-primary" disabled={isPending || isAiPending} aria-busy={isPending}>

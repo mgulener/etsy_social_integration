@@ -7,7 +7,8 @@ export type RequiredEnvKey =
   | "INSTAGRAM_ACCESS_TOKEN"
   | "INSTAGRAM_USER_ID"
   | "CRON_SECRET"
-  | "ADMIN_PASSWORD";
+  | "ADMIN_PASSWORD"
+  | "SESSION_SECRET";
 
 export function getRequiredEnv(key: RequiredEnvKey): string {
   const value = process.env[key];

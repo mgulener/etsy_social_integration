@@ -20,6 +20,7 @@ export type PublishPinterestPinsResult = {
   skippedDuplicates: number;
   failed: number;
   retried: number;
+  needsReview: number;
   dryRun: boolean;
   pausedReason?: string;
   errors: Array<{ etsyListingId: number; message: string }>;
@@ -50,6 +51,7 @@ export async function publishPinterestPinsWithDependencies(input: {
   let skippedDuplicates = 0;
   let failed = 0;
   let retried = 0;
+  let needsReview = 0;
   const errors: PublishPinterestPinsResult["errors"] = [];
 
   for (const pendingItem of pendingItems) {
@@ -68,6 +70,8 @@ export async function publishPinterestPinsWithDependencies(input: {
       attemptCount: item.attempt_count
     });
 
+    let publishStarted = false;
+    let pinId: string | undefined;
     try {
       const existingPost = await input.postsRepository.findByEtsyListingId(
         item.etsy_listing_id
@@ -98,6 +102,7 @@ export async function publishPinterestPinsWithDependencies(input: {
         continue;
       }
 
+      publishStarted = true;
       const pin = await input.pinterest.createPin({
         boardId: item.board_id,
         imageUrl: item.image_url,
@@ -106,6 +111,10 @@ export async function publishPinterestPinsWithDependencies(input: {
         destinationUrl: item.destination_url
       });
 
+      if (!pin.id || typeof pin.id !== "string" || !pin.id.trim()) {
+        throw new Error("Pinterest returned no Pin ID");
+      }
+      pinId = pin.id;
       await input.postsRepository.createPost({
         etsyListingId: item.etsy_listing_id,
         etsyImageId: item.etsy_image_id,
@@ -122,6 +131,16 @@ export async function publishPinterestPinsWithDependencies(input: {
     } catch (error) {
       const message = toErrorMessage(error);
       const nextAttemptCount = item.attempt_count + 1;
+      // A lost HTTP response or receipt write cannot prove that Pinterest did not publish.
+      // Keep the processing lock if saving this review state also fails.
+      const definiteRejection = /^Pinterest API request failed: (400|401|403|404|422|429)\b/.test(message);
+      if (publishStarted && (!definiteRejection || pinId)) {
+        const reviewMessage = `Publication may have completed${pinId ? ` (Pin ID: ${pinId})` : ""}. Verify Pinterest before retrying; automatic retry blocked.`;
+        await input.queueRepository.markNeedsReview(item.id, reviewMessage, nextAttemptCount);
+        errors.push({ etsyListingId: item.etsy_listing_id, message: reviewMessage });
+        needsReview += 1;
+        continue;
+      }
       errors.push({ etsyListingId: item.etsy_listing_id, message });
 
       if (
@@ -155,6 +174,7 @@ export async function publishPinterestPinsWithDependencies(input: {
     skippedDuplicates,
     failed,
     retried,
+    needsReview,
     dryRun: input.dryRun,
     errors
   };
@@ -175,6 +195,7 @@ export async function publishPinterestPins(
       skippedDuplicates: 0,
       failed: 0,
       retried: 0,
+      needsReview: 0,
       dryRun: settings.dryRun,
       errors: []
     };
@@ -190,6 +211,7 @@ export async function publishPinterestPins(
       skippedDuplicates: 0,
       failed: 0,
       retried: 0,
+      needsReview: 0,
       dryRun: true,
       pausedReason: "Production Pinterest queue is paused in Sandbox mode.",
       errors: []

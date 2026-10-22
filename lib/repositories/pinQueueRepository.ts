@@ -35,6 +35,7 @@ export type PinQueueRepository = {
   listPending(limit: number): Promise<PinQueueRow[]>;
   claimPending(id: string): Promise<PinQueueRow | null>;
   markPublished(id: string): Promise<void>;
+  markNeedsReview(id: string, error: string, attemptCount: number): Promise<void>;
   markRetryable(id: string, error: string, attemptCount: number, retryScheduledAt: string): Promise<void>;
   markFailed(id: string, error: string, attemptCount: number): Promise<void>;
   markPendingAfterDryRun(id: string): Promise<void>;
@@ -308,6 +309,13 @@ export function createPinQueueRepository(options: {
       return data;
     },
 
+    async markNeedsReview(id, message, attemptCount) {
+      const { error } = await supabase.from("pin_queue")
+        .update({ status: "needs_review", last_error: message, attempt_count: attemptCount })
+        .eq("id", id).eq("status", "processing");
+      if (error) throw new Error(`Failed to flag Pinterest item for review: ${error.message}`);
+    },
+
     async markPublished(id) {
       const { error } = await supabase
         .from("pin_queue")
@@ -412,7 +420,7 @@ export function createPinQueueRepository(options: {
           processed_at: new Date().toISOString()
         })
         .eq("id", id)
-        .in("status", ["pending", "failed", "processing"]);
+        .in("status", ["pending", "failed"]);
 
       if (error) {
         throw new Error(`Failed to cancel queue item ${id}: ${error.message}`);
@@ -423,7 +431,8 @@ export function createPinQueueRepository(options: {
       const { error } = await supabase
         .from("pin_queue")
         .delete()
-        .eq("id", id);
+        .eq("id", id)
+        .in("status", ["pending", "failed", "cancelled", "published"]);
 
       if (error) {
         throw new Error(`Failed to delete queue item ${id}: ${error.message}`);

@@ -43,6 +43,7 @@ export type BootstrapSettingsRepository = {
 };
 
 export type PublisherQueueRepository = {
+  markNeedsReview(id: string, error: string, attemptCount: number): Promise<void>;
   listPending(limit: number): Promise<PinQueueRow[]>;
   claimPending(id: string): Promise<PinQueueRow | null>;
   markPublished(id: string): Promise<void>;

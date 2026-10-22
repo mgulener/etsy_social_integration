@@ -479,3 +479,14 @@ Queue items with uncertain outcomes show **Needs verification**. **Verify** read
 Retry Failed does not reset these records. Journal entries survive queue deletion. The explicit Queue Again action retires a confirmed attempt while preserving its history. Historical posts without journal entries require a separate audit; caption similarity alone is not used to auto-link them.
 
 Verification: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`. Tests simulate lost Meta/DB responses, crashes at the publishing boundary, simultaneous workers, and post-table failures. No real Instagram post is created by the tests.
+
+
+### Session signing configuration
+
+Set a separate random `SESSION_SECRET` in every environment (for example, generate 32 random bytes locally). It is required for login and OAuth state signing; admin passwords and cron credentials are never used as session keys. Changing the secret invalidates existing sessions and in-flight OAuth flows. Do not print or commit its value.
+
+### Isolated browser tests
+
+Run `npx playwright test --config tests/browser/playwright.config.ts`. To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable. External APIs are mocked by the test server. Database integration tests require `POSTGRES_BIN` pointing to a PostgreSQL bin directory; otherwise those tests are reported as skipped.
+
+Pinterest items marked `needs_review` may already exist remotely. Automatic retries, cancellation, and deletion are blocked for these items; verify the remote Pin and reconcile its receipt before any manual database repair. Apply migration 0015 (which adds this shared queue status) before deploying this publisher.

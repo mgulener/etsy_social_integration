@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       );
     }
     const result = await publishPinterestPins(userId, { maxPinsPerRun: 1 });
-    const failed = result.failed > 0 || Boolean(result.pausedReason);
+    const failed = result.failed > 0 || result.needsReview > 0 || result.retried > 0 || Boolean(result.pausedReason);
     return Response.json(result, {
       status: failed ? 502 : 200,
       headers: { "Cache-Control": "no-store" }

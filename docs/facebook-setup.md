@@ -73,8 +73,7 @@ Reference: https://developers.facebook.com/docs/facebook-login/guides/access-tok
 - Automated publication additionally requires **Allow scheduled publishing**.
   The authenticated endpoint is `GET /api/cron/facebook/publish`, protected by
   `Authorization: Bearer <CRON_SECRET>` or the existing `x-cron-secret` header.
-  Adding the endpoint does NOT create a scheduler. No Facebook automation is
-  installed or enabled by this change; agree on the cadence after the test.
+  The current `vercel.json` schedules this endpoint at minutes 2, 12, 22, 32, 42, and 52, excluding 03:00–03:59 UTC. This production cron is separate from the historical local five-minute heartbeat. Both Facebook enable flags must still be explicitly on; the shared Dry Run and saved interval also apply.
 - Each Page is serialized by a PostgreSQL advisory lock during claim. Manual
   and cron triggers use the same guard, due-time check and interval check.
 - The processing intent is committed before Meta is called. The returned Page
@@ -114,10 +113,10 @@ Apply `0024_facebook_five_minute_interval.sql` after migration 0023. Only Facebo
 minimum interval changes to five minutes; the default remains fifteen minutes.
 Five minutes is the user's schedule, not a Meta quota guarantee.
 
-From `/Users/muratgulener/Desktop/Etsy_Pinterest`, inspect without writes:
+From the project directory, inspect without writes:
 
 ```sh
-/Users/muratgulener/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node --env-file=.env.local --import tsx scripts/trigger-facebook-publish.ts
+node --env-file=.env.local --import tsx scripts/trigger-facebook-publish.ts
 ```
 
 Append `--run` for at most one automatic publication. The command resolves the
@@ -134,6 +133,4 @@ publications pause publishing; metadata/receipt/queue uncertainty also turns off
 An active claim returns `busy` without pausing. A claim at least five minutes old,
 one without a valid start time, or a `needs_review` item pauses automatic publication. Unknown arguments exit nonzero without changing state.
 
-The separate task heartbeat owns the schedule. Keep it paused until setup and the
-single real CLI attempt have been reviewed. Stop scheduling after any nonzero exit;
-never automatically re-enable a paused Page or retry an uncertain publication.
+A separately configured task heartbeat can invoke this CLI; the current repository also defines a Vercel production cron. Avoid running independent schedulers unintentionally. Stop scheduling after any nonzero exit; never automatically re-enable a paused Page or retry an uncertain publication. The dated readiness document records a historical configuration, not current live settings.

@@ -1,6 +1,6 @@
 # Etsy Social Automation
 
-Next.js admin dashboard and backend automation for detecting new Etsy listings and publishing them to Pinterest and Instagram through durable Supabase queues.
+Next.js admin dashboard and backend automation for detecting new Etsy listings and publishing them to Pinterest, Instagram, and Facebook through durable Supabase queues.
 
 The core invariant is strict:
 
@@ -8,7 +8,7 @@ The core invariant is strict:
 The same etsy_listing_id is never treated as a new product again, even if Etsy renews it.
 ```
 
-That is enforced in application logic and with PostgreSQL unique constraints on `etsy_listings.etsy_listing_id`, `pin_queue.etsy_listing_id`, `pinterest_posts.etsy_listing_id`, `instagram_queue.etsy_listing_id`, and `instagram_posts.etsy_listing_id`.
+That is enforced in application logic and with PostgreSQL unique constraints on `etsy_listings.etsy_listing_id`, `pin_queue.etsy_listing_id`, `pinterest_posts.etsy_listing_id`, `instagram_queue.etsy_listing_id`, and `instagram_posts.etsy_listing_id`. Facebook additionally deduplicates by `(user_id, page_id, etsy_listing_id)` so each Page retains its own publication history.
 
 ## What changed from the legacy project
 
@@ -22,7 +22,9 @@ This version replaces that with:
 - Etsy pagination for 1300+ listings
 - Queue-based Pinterest publishing with retry limits
 - User-scoped Pinterest OAuth with automatic access-token refresh
-- Queue-based Instagram publishing with retry limits
+- Queue-based Instagram publishing with a durable publication journal
+- Per-user Facebook Page settings, queue, and publication history
+- Review locks for ambiguous publication outcomes; no automatic resend after uncertainty
 - Atomic queue claiming to reduce concurrent duplicate processing risk
 - Vercel Cron endpoints secured with `CRON_SECRET`
 - Password-protected admin dashboard
@@ -35,6 +37,8 @@ app/
   api/cron/etsy/sync/route.ts
   api/cron/pinterest/publish/route.ts
   api/cron/instagram/publish/route.ts
+  api/cron/facebook/publish/route.ts
+  api/cron/health/route.ts
   api/etsy/sync/route.ts
   api/pinterest/publish/route.ts
   api/instagram/publish/route.ts
@@ -44,15 +48,19 @@ app/
   pinterest/posts/page.tsx
   instagram/queue/page.tsx
   instagram/posts/page.tsx
+  facebook/queue/page.tsx
+  facebook/posts/page.tsx
 lib/
   etsy/
   pinterest/
   instagram/
+  facebook/
   supabase/
   services/
     syncEtsyListings.ts
     publishPinterestPins.ts
     publishInstagramPosts.ts
+    publishFacebookPosts.ts
   repositories/
   auth/
   config/
@@ -70,7 +78,12 @@ Canonical dashboard routes:
 /pinterest/posts
 /instagram/queue
 /instagram/posts
+/facebook/queue
+/facebook/posts
+/settings
 /privacy
+/terms
+/data-deletion
 ```
 
 Canonical manual API routes:
@@ -89,44 +102,59 @@ Copy `.env.example` to `.env.local` for local development.
 NEXT_PUBLIC_SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 
+# Used to sign login cookies. Keep this stable across deploys.
+SESSION_SECRET=
+
+# Optional one-time bootstrap user. On first login, the app creates this user
+# if admin_users is empty. After that, credentials live in the database.
+ADMIN_EMAIL=
+ADMIN_PASSWORD=
+
+# Cron endpoints still use this shared secret.
+CRON_SECRET=
+
+# Optional local/dev fallbacks. In production, enter these in /settings per user.
 ETSY_API_KEY=
 ETSY_ACCESS_TOKEN=
 ETSY_REFRESH_TOKEN=
 ETSY_REDIRECT_URI=
 ETSY_SHOP_ID=
-
+PINTEREST_ENABLED=true
+PINTEREST_APP_ID=
+PINTEREST_APP_SECRET=
+PINTEREST_REDIRECT_URI=
 PINTEREST_ACCESS_TOKEN=
+PINTEREST_REFRESH_TOKEN=
 PINTEREST_ENVIRONMENT=production
 PINTEREST_SANDBOX_ACCESS_TOKEN=
 PINTEREST_SANDBOX_BOARD_ID=
 PINTEREST_BOARD_ID=
-
 INSTAGRAM_ACCESS_TOKEN=
 INSTAGRAM_ACCOUNT_ID=
 INSTAGRAM_USER_ID=
 INSTAGRAM_ENABLED=
 INSTAGRAM_POST_MODE=single
 META_API_VERSION=v25.0
-INSTAGRAM_CONTAINER_MAX_POLLS=6
-INSTAGRAM_CONTAINER_POLL_INTERVAL_MS=1000
-INSTAGRAM_CAROUSEL_MAX_ITEMS=10
-
-ADMIN_PASSWORD=
-CRON_SECRET=
-
+AI_CAPTIONS_ENABLED=false
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-5.4-mini
 MAX_PINS_PER_RUN=10
 MAX_PIN_RETRIES=3
 MAX_INSTAGRAM_POSTS_PER_RUN=5
 MAX_INSTAGRAM_RETRIES=3
 DRY_RUN=true
-INSTAGRAM_DRY_RUN=true
+
+# Process-level Instagram polling/media limits.
+INSTAGRAM_CONTAINER_MAX_POLLS=6
+INSTAGRAM_CONTAINER_POLL_INTERVAL_MS=1000
+INSTAGRAM_CAROUSEL_MAX_ITEMS=10
 ```
 
-Only `NEXT_PUBLIC_SUPABASE_URL` is public. `SUPABASE_SERVICE_ROLE_KEY`, Etsy credentials, Pinterest credentials, Instagram credentials, `ADMIN_PASSWORD`, and `CRON_SECRET` are server-only.
+Only `NEXT_PUBLIC_SUPABASE_URL` is public. `SUPABASE_SERVICE_ROLE_KEY`, Etsy credentials, Pinterest credentials, Instagram credentials, `ADMIN_PASSWORD`, `SESSION_SECRET`, and `CRON_SECRET` are server-only. Production account credentials and channel settings are stored per user in Supabase; environment values are local/development fallbacks where supported.
 
 `ETSY_ACCESS_TOKEN` is optional when the OAuth callback flow has saved a token in Supabase. `ETSY_REDIRECT_URI` is also optional locally, but in production it is useful to set it explicitly to the exact Etsy callback URL.
 
-Instagram queueing is enabled automatically when `INSTAGRAM_ACCESS_TOKEN` and either `INSTAGRAM_ACCOUNT_ID` or `INSTAGRAM_USER_ID` exist. Set `INSTAGRAM_ENABLED=false` to explicitly disable Instagram queueing. `INSTAGRAM_DRY_RUN` overrides `DRY_RUN` for Instagram publishing only.
+Enable Instagram explicitly in Settings (or with `INSTAGRAM_ENABLED=true` when no per-user value exists), and provide a token plus an account ID. The shared Dry Run setting controls Pinterest, Instagram, and Facebook; `DRY_RUN` is its environment fallback. `INSTAGRAM_DRY_RUN` is not used by the current publishing service.
 
 ## Supabase setup
 
@@ -142,8 +170,10 @@ The migration creates:
 - `pinterest_posts`
 - `pinterest_board_mappings`
 - `instagram_queue`
-- `instagram_posts`
-- `app_settings`
+- `instagram_posts` and `instagram_publish_attempts`
+- `facebook_settings` and `facebook_queue`
+- `admin_users`, `user_settings`, and `app_settings`
+- seasonal planning settings and classification caches
 - `pin_queue_status` enum
 - indexes and `updated_at` triggers
 
@@ -154,7 +184,7 @@ npm install
 npm run dev
 ```
 
-Then open `http://localhost:3000` and sign in with `ADMIN_PASSWORD`.
+Then open `http://localhost:3000` and sign in with your administrator email and password. `ADMIN_EMAIL` and `ADMIN_PASSWORD` create the first administrator only when `admin_users` is empty. Later logins use the database credentials. Set a separate `SESSION_SECRET` before signing in.
 
 Useful checks:
 
@@ -165,18 +195,14 @@ npm test
 npm run build
 ```
 
-Use Node.js 22 or newer for the current Supabase client. Pinterest description
-browser tests run against an isolated in-memory database and mocked AI responses;
-they block external service requests and never publish a real Pin:
+Use Node.js 22 or newer for the current Supabase client. Browser tests use an isolated in-memory database and mocked external services; they never publish to real accounts:
 
 ```bash
 npx playwright install chromium
-npm run test:e2e:pinterest
+npx playwright test --config tests/browser/playwright.config.ts
 ```
 
-The browser test owns port 3107 and refuses to reuse an existing server. It covers
-draft generation without saving, cancellation, explicit save and reload,
-AI/save errors, keyboard focus, and desktop/mobile screenshots.
+For channel-specific tests, use `npm run test:e2e:pinterest` or `npm run test:e2e:facebook`. The complete suite also checks login/logout, protected pages and APIs, Etsy/Pinterest OAuth, and Instagram editor cancellation and persistence. It owns port 3107 and refuses to reuse an existing server. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing Chromium installation. Set `POSTGRES_BIN` to run the temporary PostgreSQL integration tests; without it (or the legacy Homebrew installation) those SQL tests are explicitly skipped.
 
 ## Bootstrap flow
 
@@ -211,7 +237,7 @@ listing-write access. It can read shop receipts and transactions but cannot upda
 For listing edit access, select the separate approval checkbox and click `Enable Etsy write access`.
 This requests `listings_r shops_r listings_w` through an authenticated, same-origin POST and then Etsy's consent screen.
 Etsy does not offer a section-only scope: `listings_w` grants general listing edit access.
-No `listings_d`, `shops_w`, or transaction permissions are requested.
+No `listings_d`, `shops_w`, or transaction-write permissions are requested. `transactions_r` is requested only through the separate order-read approval.
 
 The callback returns to Settings. Access tokens, refresh tokens and scope metadata are stored in
 Supabase `user_settings` for the signed-in user. Existing connections need reauthorization to add
@@ -339,12 +365,12 @@ GET /api/cron/pinterest/publish
 The service:
 
 1. Verifies `CRON_SECRET`.
-2. Loads oldest pending queue items, capped by `MAX_PINS_PER_RUN`.
+2. Loads oldest pending queue items; Vercel cron explicitly caps each invocation at one Pin. Manual runs use the configured limit.
 3. Atomically claims each row by updating `pending -> processing` with a conditional update.
 4. Checks whether a Pinterest post already exists for the `etsy_listing_id`.
 5. Creates a Pinterest Pin unless `DRY_RUN=true`.
 6. Inserts `pinterest_posts` only after Pinterest returns a Pin ID.
-7. Marks the queue row `published`, returns it to `pending`, or marks it `failed` after `MAX_PIN_RETRIES`.
+7. Marks confirmed results `published`. Known rejections and pre-publication failures may retry within the limit; uncertain remote results, missing Pin IDs, and post-publication database failures go to `needs_review` without automatic resend. If review persistence also fails, the processing lock is retained.
 
 Manual buttons on the dashboard call the same server-side services.
 
@@ -356,7 +382,7 @@ Instagram publishing uses the official Meta Instagram API content publishing flo
 2. Poll the container status with a bounded retry loop.
 3. Publish that container as an Instagram media object.
 4. Store the returned media ID, creation ID, media type, caption, and permalink in `instagram_posts`.
-5. Mark the `instagram_queue` row `published`, return it to `pending`, or mark it `failed` after `MAX_INSTAGRAM_RETRIES`.
+5. Mark the `instagram_queue` row `published`; retry safe preparation failures within the limit. Uncertain results after the durable publishing boundary require verification and cannot automatically publish again.
 
 Set these Vercel environment variables when the Meta app/token is ready:
 
@@ -365,7 +391,7 @@ INSTAGRAM_ACCESS_TOKEN=<server-only Instagram User access token>
 INSTAGRAM_ACCOUNT_ID=<Instagram professional account id>
 INSTAGRAM_ENABLED=true
 INSTAGRAM_POST_MODE=single
-INSTAGRAM_DRY_RUN=true
+DRY_RUN=true
 ```
 
 The Instagram account must be a Business or Creator professional account. Personal Instagram accounts are not supported. The image URL must be publicly accessible over HTTPS because Meta fetches the media from the URL. The first implementation uses Etsy image URLs directly; `resolveInstagramMediaUrls()` keeps the media URL layer isolated so a later Supabase Storage fallback can be added without changing the Instagram API client.
@@ -378,11 +404,11 @@ The Instagram account must be a Business or Creator professional account. Person
 4. Generate an Instagram User access token for that professional account.
 5. Find the Instagram professional account ID and set it as `INSTAGRAM_ACCOUNT_ID`.
 6. Add the env vars to Vercel as server-side production variables.
-7. Keep `INSTAGRAM_DRY_RUN=true` for the first test.
+7. Keep `DRY_RUN=true` for the first test.
 8. Create a new Etsy listing and run `Sync Etsy Now`.
 9. Confirm it appears in `/instagram/queue`.
 10. Click `Publish Instagram Now` and confirm it stays pending in dry-run mode.
-11. Set `INSTAGRAM_DRY_RUN=false` only after the queue and caption look right.
+11. Turn the shared Dry Run setting off only after the queue and caption look right.
 
 Post modes:
 
@@ -413,12 +439,12 @@ Token notes:
 ```text
 /api/cron/etsy/sync            0 3 * * *
 /api/cron/pinterest/publish    5,20,35,50 0-2,4-23 * * *
-/api/cron/instagram/publish    10,25,40,55 0-2,4-23 * * *
-/api/cron/facebook/publish     0,15,30,45 0-2,4-23 * * *
+/api/cron/instagram/publish    7,27,47 0-2,4-23 * * *
+/api/cron/facebook/publish     2,12,22,32,42,52 0-2,4-23 * * *
 /api/cron/health               30 3 * * *
 ```
 
-The publishing schedules are deliberately staggered by five minutes and every cron invocation publishes at most one item. Each channel runs every 15 minutes outside the 03:00-03:59 UTC maintenance hour, when the daily Etsy sync and health check run without publication overlap. The health check returns a 5xx response when the daily Etsy sync is stale, a channel has blocked items, or overdue work has no recent publication. Vercel cron jobs run on production deployments. Keep `CRON_SECRET` and the existing application environment variables configured for Production.
+Cron invocations are staggered and each publishes at most one item: Pinterest every 15 minutes, Instagram every 20 minutes, and Facebook every 10 minutes. Publication is paused during 03:00–03:59 UTC (06:00–06:59 Istanbul), when Etsy sync and the health check run. Facebook also enforces its saved per-Page minimum interval, which can be longer than the cron cadence. Changing that setting does not change `vercel.json`; a five-minute setting cannot make a ten-minute cron run every five minutes. The health check returns a 5xx response when the daily Etsy sync is stale, a channel has blocked items, or overdue work has no recent publication. Vercel cron jobs run on production deployments. Keep `CRON_SECRET` and the existing application environment variables configured for Production.
 
 For cron security, send either:
 
@@ -448,8 +474,7 @@ x-cron-secret: <CRON_SECRET>
 Facebook has separate per-user Page credentials, a queue, editable messages,
 Istanbul-time scheduling, and a publication history. It defaults to disabled.
 Apply migration `0023_facebook_channel.sql`, connect a Facebook Page in Settings,
-then test one product before enabling scheduled publishing. No Facebook scheduler
-is created automatically. See [Facebook setup and safety](docs/facebook-setup.md).
+then test one product before enabling scheduled publishing. The current `vercel.json` already defines a production Facebook cron. It only publishes when both Enable Facebook and Allow scheduled publishing are enabled, shared Dry Run is off, and the queue/interval checks allow a claim. See [Facebook setup and safety](docs/facebook-setup.md).
 
 ## Future extensions
 
@@ -485,8 +510,11 @@ Verification: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`. 
 
 Set a separate random `SESSION_SECRET` in every environment (for example, generate 32 random bytes locally). It is required for login and OAuth state signing; admin passwords and cron credentials are never used as session keys. Changing the secret invalidates existing sessions and in-flight OAuth flows. Do not print or commit its value.
 
-### Isolated browser tests
-
-Run `npx playwright test --config tests/browser/playwright.config.ts`. To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable. External APIs are mocked by the test server. Database integration tests require `POSTGRES_BIN` pointing to a PostgreSQL bin directory; otherwise those tests are reported as skipped.
+### Pinterest publish verification
 
 Pinterest items marked `needs_review` may already exist remotely. Automatic retries, cancellation, and deletion are blocked for these items; verify the remote Pin and reconcile its receipt before any manual database repair. Apply migration 0015 (which adds this shared queue status) before deploying this publisher.
+
+
+### Pinterest OAuth state
+
+The callback requires the signed-in initiating user and an HMAC-signed state cookie with a ten-minute expiry. Old unsigned in-flight connection attempts must be restarted. Tokens remain server-side. A successful callback consumes the browser state cookie; a callback without that cookie is rejected.

@@ -19,6 +19,7 @@ export type ListingsRepository = {
   upsertKnownListing(listing: NormalizedEtsyListing): Promise<void>;
   upsertKnownListings(listings: NormalizedEtsyListing[]): Promise<void>;
   updateLastSeen(listing: NormalizedEtsyListing): Promise<void>;
+  getByEtsyListingId(etsyListingId: number): Promise<EtsyListingRow | null>;
   list(params: {
     page: number;
     pageSize: number;
@@ -162,6 +163,20 @@ export function createListingsRepository(): ListingsRepository {
       if (error) {
         throw new Error(`Failed to update Etsy listing ${listing.etsyListingId}: ${error.message}`);
       }
+    },
+
+    async getByEtsyListingId(etsyListingId) {
+      const { data, error } = await supabase
+        .from("etsy_listings")
+        .select("*")
+        .eq("etsy_listing_id", etsyListingId)
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(`Failed to read Etsy listing ${etsyListingId}: ${error.message}`);
+      }
+
+      return data;
     },
 
     async list({ page, pageSize, search }) {

@@ -15,11 +15,47 @@ export type EtsyListing = {
   tags?: string[];
   url?: string;
   state: string;
+  price?: EtsyMoney;
+  quantity?: number;
+  skus?: string[];
   original_creation_timestamp?: number;
   created_timestamp?: number;
   creation_timestamp?: number;
   Images?: EtsyImage[];
   images?: EtsyImage[];
+};
+
+export type EtsyMoney = {
+  amount: number;
+  divisor: number;
+  currency_code: string;
+};
+
+export type EtsyInventoryPropertyValue = {
+  property_id?: number;
+  property_name?: string;
+  scale_id?: number | null;
+  value_ids?: number[];
+  values?: string[];
+};
+
+export type EtsyInventoryOffering = {
+  offering_id?: number;
+  price?: EtsyMoney;
+  quantity?: number;
+  is_enabled?: boolean;
+  is_deleted?: boolean;
+};
+
+export type EtsyInventoryProduct = {
+  product_id?: number;
+  sku?: string;
+  property_values?: EtsyInventoryPropertyValue[];
+  offerings?: EtsyInventoryOffering[];
+};
+
+export type EtsyListingInventory = {
+  products?: EtsyInventoryProduct[];
 };
 
 export type EtsyShopSection = {

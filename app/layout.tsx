@@ -34,6 +34,8 @@ export default async function RootLayout({
                 <span className="nav-section">Overview</span>
                 <Link href="/dashboard">Dashboard</Link>
                 <Link href="/etsy/listings">Etsy Listings</Link>
+                <span className="nav-section">Amazon</span>
+                <Link href="/amazon">Product Transfer</Link>
                 <span className="nav-section">Pinterest</span>
                 <Link href="/pinterest/queue">Queue</Link>
                 <Link href="/pinterest/posts">Published Posts</Link>

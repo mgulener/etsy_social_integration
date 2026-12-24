@@ -76,6 +76,7 @@ export default async function ListingsPage({ searchParams }: PageProps) {
               <th>Pinterest</th>
               <th>Instagram</th>
               {facebook.settings ? <th>Facebook</th> : null}
+              <th className="actions-column">Amazon</th>
               {hasPublishActions ? <th className="actions-column">Publish</th> : null}
             </tr>
           </thead>
@@ -112,6 +113,11 @@ export default async function ListingsPage({ searchParams }: PageProps) {
                   </span>
                 </td>
                 {facebook.settings ? <td><span className="badge text-bg-secondary">{facebookStatusesAvailable ? facebookStatuses.get(listing.etsy_listing_id) ?? "none" : "Unavailable"}</span></td> : null}
+                <td>
+                  <a className="button ghost-button compact-button" href={`/amazon/pilot/${listing.etsy_listing_id}`}>
+                    Pilot taslak
+                  </a>
+                </td>
                 {hasPublishActions ? (
                   <td>
                     <div className="platform-actions" aria-label={`Publish actions for ${listing.title}`}>
